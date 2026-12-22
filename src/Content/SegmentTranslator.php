@@ -9,15 +9,21 @@ use Studiometa\Foehn\Translate\Contracts\Translator;
 use Studiometa\Foehn\Translate\Exceptions\IncompleteException;
 use Studiometa\Foehn\Translate\Exceptions\TranslatorException;
 use Studiometa\Foehn\Translate\Format;
+use Studiometa\Foehn\Translate\Memory\KeptInSource;
 use Studiometa\Foehn\Translate\Memory\TranslationMemory;
 use Studiometa\Foehn\Translate\Run\Budget;
+use Studiometa\Foehn\Translate\Validation\GuardedTranslation;
 use Studiometa\Foehn\Translate\Validation\TranslationValidator;
 
 /**
  * Translates the segments of a post into one language: the memory first, then the translator, in batches.
  *
- * A translation that fails the checks (the placeholders and the tags of its source) is not kept: its
- * segment stays in the source language, and {@see self::$rejected} counts it. When the time budget ends
+ * The memory entries of a person ({@see \Studiometa\Foehn\Translate\Memory\TranslationMemory::HUMAN}) are used as any entry,
+ * and they win over the translator.
+ *
+ * A translation that fails the checks (the placeholders and the tags of its source) gets a second try with
+ * markers in place of the placeholders ({@see GuardedTranslation}). When it fails again, it is not kept: its
+ * segment stays in the source language, and {@see self::$rejected} counts it and {@see self::$keptInSource} lists it. When the time budget ends
  * or the memory does not have a segment and there is no translator, the post is incomplete.
  */
 final class SegmentTranslator
@@ -27,6 +33,18 @@ final class SegmentTranslator
      */
     public int $rejected = 0;
 
+    /**
+     * The segments that were rejected, with the translation of the engine and the reason, over all the calls.
+     *
+     * @var list<array{source: string, translation: string, reason: string}>
+     */
+    public array $keptInSource = [];
+
+    /**
+     * What a person wrote, to teach the memory ({@see Harvest}).
+     */
+    public readonly Harvest $harvest;
+
     public function __construct(
         private readonly TranslationMemory $memory,
         private readonly ?Translator $translator,
@@ -34,7 +52,10 @@ final class SegmentTranslator
         private readonly Budget $budget,
         private readonly TranslationValidator $validator = new TranslationValidator(),
         private readonly int $batchSize = 50,
-    ) {}
+        private readonly ?KeptInSource $kept = null,
+    ) {
+        $this->harvest = new Harvest($memory, $language->from(), $language->to());
+    }
 
     /**
      * @param list<array{Format, string}> $segments
@@ -54,6 +75,7 @@ final class SegmentTranslator
 
         $from = $this->language->from();
         $to = $this->language->to();
+        /** @var array<string, array<string, string>> $found */
         $found = [];
 
         foreach ($needed as $format => $set) {
@@ -83,7 +105,13 @@ final class SegmentTranslator
             }
         }
 
-        return $found;
+        /** @var array<string, array<string, string>> $filtered */
+        $filtered = array_map(static fn(array $texts): array => array_map(
+            static fn(string $text): string => (string) apply_filters('foehn/translate/text', $text, $to),
+            $texts,
+        ), $found);
+
+        return $filtered;
     }
 
     /**
@@ -93,27 +121,11 @@ final class SegmentTranslator
      */
     private function batch(Translator $translator, array $batch, Format $format, string $from, string $to): array
     {
-        $translations = $translator->translate($batch, $from, $to, $format);
-
-        if (count($translations) !== count($batch)) {
-            throw new TranslatorException(sprintf(
-                'The translator gave %d translations for %d texts.',
-                count($translations),
-                count($batch),
-            ));
-        }
-
-        $valid = [];
-
-        foreach ($batch as $position => $source) {
-            if (!$this->validator->isValid($source, $translations[$position])) {
-                $this->rejected++;
-
-                continue;
-            }
-
-            $valid[$source] = $translations[$position];
-        }
+        $result = new GuardedTranslation($translator, $this->validator, true)->translate($batch, $from, $to, $format);
+        $valid = $result['valid'];
+        $this->rejected += count($result['rejected']);
+        $this->keptInSource = [...$this->keptInSource, ...$result['rejected']];
+        $this->kept?->record($from, $to, $format, $result['rejected']);
 
         $this->memory->putMany($from, $to, $format, $valid, $translator->name(), $translator->version());
 

@@ -19,6 +19,21 @@ it('has no translation at first', function () {
     expect($this->memory->getMany('en', 'fr', Format::Text, ['Hello']))->toBe([]);
 });
 
+it('keeps the translation of a source text that has only digits', function () {
+    $this->memory->put('en', 'fr', Format::Text, '2024', 'deux mille vingt-quatre', 'fake', '1');
+    $this->memory->putMany('en', 'fr', Format::Text, ['10' => 'dix', 'Hello' => 'Bonjour'], 'fake', '1');
+
+    $memory = new TranslationMemory($this->directory . '/foehn-translate');
+
+    expect($memory->getMany('en', 'fr', Format::Text, ['2024', '10', 'Hello']))->toBe([
+        2024 => 'deux mille vingt-quatre',
+        10 => 'dix',
+        'Hello' => 'Bonjour',
+    ]);
+    expect($memory->get('en', 'fr', Format::Text, '2024'))->toBe('deux mille vingt-quatre');
+    expect($memory->getEntries('en', 'fr', Format::Text, ['10']))->toBe([10 => ['dix', 'fake']]);
+});
+
 it('keeps translations in one file for each pair, keyed by the hash of the format and the source', function () {
     $this->memory->put('en', 'fr', Format::Text, 'Hello', 'Bonjour', 'fake', '1');
 
@@ -82,4 +97,49 @@ it('writes a source text with quotes and backslashes back as it was', function (
 
     expect((new TranslationMemory($this->directory . '/foehn-translate'))->get('en', 'fr', Format::Text, $source))
         ->toBe("C'est un « test »\n");
+});
+
+describe('human entries', function () {
+    it('never lets a machine driver replace an entry of a person', function () {
+        $this->memory->put('en', 'de', Format::Text, 'Commission', 'Auftragsarbeit', TranslationMemory::HUMAN, '');
+        $this->memory->putMany('en', 'de', Format::Text, ['Commission' => 'Provision', 'Other' => 'Anderes'], 'fake', '1');
+
+        $entries = $this->memory->getEntries('en', 'de', Format::Text, ['Commission', 'Other']);
+
+        expect($entries)->toBe(['Commission' => ['Auftragsarbeit', 'human'], 'Other' => ['Anderes', 'fake']]);
+        expect($this->memory->getMany('en', 'de', Format::Text, ['Commission']))->toBe(['Commission' => 'Auftragsarbeit']);
+        expect($this->memory->get('en', 'de', Format::Text, 'Commission'))->toBe('Auftragsarbeit');
+    });
+
+    it('keeps the protection for a new instance, that reads the file', function () {
+        $this->memory->put('en', 'de', Format::Text, 'Hello', 'Guten Tag', TranslationMemory::HUMAN, '');
+        $other = new TranslationMemory($this->directory . '/foehn-translate');
+        $other->put('en', 'de', Format::Text, 'Hello', 'Hallo', 'fake', '1');
+
+        expect($this->memory->get('en', 'de', Format::Text, 'Hello'))->toBe('Guten Tag');
+        expect(new TranslationMemory($this->directory . '/foehn-translate')->get('en', 'de', Format::Text, 'Hello'))->toBe('Guten Tag');
+    });
+
+    it('lets a person replace an entry of a machine, and another entry of a person', function () {
+        $this->memory->put('en', 'de', Format::Text, 'Hello', 'Hallo', 'fake', '1');
+        $this->memory->put('en', 'de', Format::Text, 'Hello', 'Guten Tag', TranslationMemory::HUMAN, '');
+        $this->memory->put('en', 'de', Format::Text, 'Hello', 'Servus', TranslationMemory::HUMAN, '');
+
+        expect($this->memory->get('en', 'de', Format::Text, 'Hello'))->toBe('Servus');
+    });
+
+    it('reads the entries of the old format, that have no driver, as machine entries', function () {
+        $path = $this->directory . '/foehn-translate/memory-en-de.php';
+        mkdir(dirname($path), 0o777, true);
+        file_put_contents($path, "<?php\nreturn " . var_export([
+            TranslationMemory::key(Format::Text, 'Old') => ['Alt'],
+            TranslationMemory::key(Format::Text, 'Broken') => 'not an entry',
+        ], true) . ";\n");
+
+        expect($this->memory->getEntries('en', 'de', Format::Text, ['Old', 'Broken']))->toBe(['Old' => ['Alt', '']]);
+
+        $this->memory->put('en', 'de', Format::Text, 'Old', 'Veraltet', 'fake', '1');
+
+        expect($this->memory->get('en', 'de', Format::Text, 'Old'))->toBe('Veraltet');
+    });
 });

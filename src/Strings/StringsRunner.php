@@ -9,8 +9,11 @@ use Studiometa\Foehn\Translate\Config\TranslationConfig;
 use Studiometa\Foehn\Translate\Drivers\Translators;
 use Studiometa\Foehn\Translate\Exceptions\TranslatorException;
 use Studiometa\Foehn\Translate\Exceptions\UnavailableException;
+use Studiometa\Foehn\Translate\Format;
+use Studiometa\Foehn\Translate\Memory\KeptInSource;
 use Studiometa\Foehn\Translate\Memory\TranslationMemory;
 use Studiometa\Foehn\Translate\Run\Budget;
+use Studiometa\Foehn\Translate\Run\ItemLabel;
 use Studiometa\Foehn\Translate\Run\Output;
 
 /**
@@ -51,6 +54,7 @@ final readonly class StringsRunner
 
         $shippedTranslations = new ShippedTranslations();
         $memory = new TranslationMemory($this->config->memoryDirectory());
+        $kept = new KeptInSource($this->config->memoryDirectory());
         $written = 0;
 
         foreach ($targets as $language) {
@@ -106,6 +110,18 @@ final readonly class StringsRunner
                 $result->rejected,
                 $result->untranslated,
             ));
+
+            foreach ($result->rejections as $rejection) {
+                $kept->record($language->from(), $language->to(), Format::of($rejection['source']), [$rejection]);
+
+                $output->warning(sprintf(
+                    '%s: kept in the source language: "%s" was translated as "%s", but %s.',
+                    $language->code,
+                    ItemLabel::short($rejection['source']),
+                    ItemLabel::short($rejection['translation']),
+                    $rejection['reason'],
+                ));
+            }
 
             if ($result->timedOut) {
                 $output->warning(sprintf(
